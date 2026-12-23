@@ -15,12 +15,35 @@
 # specific language governing permissions and limitations
 # under the License.
 # =============================================================================
-'''
-This script includes Device class and its subclasses for python users
-to call singa::Device and its methods.
+"""Hardware device creation, query, and memory allocation helpers.
 
-TODO(wangwei) implement py CudaGPU class.
-'''
+This module wraps the C++ ``singa::Platform`` and ``singa::Device`` factories
+to create and inspect CPU, CUDA GPU, and OpenCL devices used to host
+``singa.tensor.Tensor`` objects and schedule operations.
+
+Module attributes and functions:
+
+* Default and CPU devices: ``default_device``, ``get_default_device()``, and
+  ``create_cpu_device()``.
+* CUDA GPU creation (requires CUDA build): ``create_cuda_gpu()``,
+  ``create_cuda_gpu_on(device_id)``, ``create_cuda_gpus(num)``, and
+  ``create_cuda_gpus_on(device_ids)``.
+* CUDA GPU inspection (requires CUDA build): ``get_num_gpus()``,
+  ``get_gpu_ids()``, ``get_gpu_mem_size(id)``, and
+  ``device_query(id, verbose=False)``.
+* OpenCL support (requires OpenCL build): ``create_opencl_device()``,
+  ``get_num_opencl_platforms()``, and ``get_num_opencl_devices()``.
+* Memory allocation control: ``enable_lazy_alloc(enable)``.
+
+Example usage::
+
+    from singa import device
+
+    host = device.get_default_device()  # default CppCPU device
+    gpu = device.create_cuda_gpu_on(0)  # CUDA GPU with ID 0 (CUDA build)
+    gpus = device.create_cuda_gpus(2)   # two CUDA GPUs starting at ID 0
+    gpu_ids = device.get_gpu_ids()
+"""
 
 # from builtins import object
 from . import singa_wrap as singa

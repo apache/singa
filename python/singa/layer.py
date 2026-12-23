@@ -15,6 +15,104 @@
 # specific language governing permissions and limitations
 # under the License.
 # =============================================================================
+"""Neural network layers built on top of ``singa.autograd``.
+
+This module defines the ``Layer`` base class, its metaclass ``LayerMeta``, and
+built-in neural network layers with automatic lazy initialization on the first
+forward pass.
+
+Core classes:
+
+* ``LayerMeta``: metaclass wrapping ``initialize()`` and ``forward()``. Before
+  the first ``forward()`` call, ``LayerMeta`` runs ``initialize()`` with
+  computational graph buffering temporarily disabled so parameter allocation
+  and initialization are not recorded into the graph.
+* ``Layer``: base class providing hierarchical naming (``Layer.sep = '.'``),
+  automatic sublayer tracking via attribute assignment or
+  ``register_layers()``, parameter/state accessors (``get_params()``,
+  ``set_params()``, ``get_states()``, ``set_states()``), and input alignment
+  helpers (``device_check()``, ``dtype_check()``).
+
+Built-in ``Layer`` subclasses:
+
+* Linear, matrix, and embedding: ``Linear``, ``Gemm``, ``Embedding``.
+* Convolution and pooling: ``Conv2d``, ``SeparableConv2d``, ``Pooling2d``,
+  ``MaxPool2d``, ``AvgPool2d``, ``MaxPool1d``, ``AvgPool1d``.
+* Normalization and regularization: ``BatchNorm2d``, ``Dropout``.
+* Recurrent: ``RNN_Base``, ``RNN``, ``LSTM``, ``CudnnRNN``.
+* Activations and tensor operations: ``ReLU``, ``Sigmoid``, ``SoftMax``,
+  ``Add``, ``Cat``, ``Flatten``, ``Reshape``.
+* Losses: ``SoftMaxCrossEntropy``, ``CrossEntropy``, ``BinaryCrossEntropy``,
+  ``MeanSquareError``.
+
+Example usage::
+
+    import numpy as np
+    from singa import device
+    from singa import layer
+    from singa import tensor
+
+    dev = device.get_default_device()
+    x = tensor.from_numpy(np.random.randn(4, 3, 16, 16).astype(np.float32), dev)
+
+    conv = layer.Conv2d(8, 3, padding=1)
+    relu = layer.ReLU()
+    flatten = layer.Flatten()
+    fc = layer.Linear(10)
+
+    y = fc(flatten(relu(conv(x))))
+    params = fc.get_params()
+
+How to add a new ``Layer`` subclass:
+
+1. Subclass ``layer.Layer`` and call ``super().__init__()`` in ``__init__`` to
+   store hyperparameters and instantiate any child ``Layer`` attributes (or
+   register them via ``register_layers()``).
+2. If the layer owns parameters, buffers, or C++ handles whose shapes depend on
+   the input, override ``initialize(self, *inputs)`` and create ``Tensor``
+   parameters there (with ``requires_grad=True, stores_grad=True`` for
+   trainable weights). Assigning a newly created ``Tensor`` attribute inside
+   ``initialize()`` automatically assigns its hierarchical ``name``.
+3. Override ``forward(self, *inputs)`` to align devices and dtypes with
+   ``self.device_check(...)`` and ``self.dtype_check(...)`` and compute the
+   output using ``singa.autograd`` operations or child layers.
+4. If the layer defines its own parameters (rather than only composing child
+   layers), override ``get_params()`` and ``set_params()``. If it also holds
+   non-parameter states such as running statistics (see ``BatchNorm2d``),
+   override ``get_states()`` and ``set_states()`` as well.
+
+Example custom ``Layer``::
+
+    from singa import autograd
+    from singa import layer
+    from singa import tensor
+
+
+    class ScaleLayer(layer.Layer):
+
+        def __init__(self, init_scale=1.0):
+            super(ScaleLayer, self).__init__()
+            self.init_scale = init_scale
+
+        def initialize(self, x):
+            self.scale = tensor.Tensor(shape=(1, x.shape[1]),
+                                       device=x.device,
+                                       dtype=x.dtype,
+                                       requires_grad=True,
+                                       stores_grad=True)
+            self.scale.set_value(self.init_scale)
+
+        def forward(self, x):
+            self.device_check(x, self.scale)
+            self.dtype_check(x, self.scale)
+            return autograd.mul(x, self.scale)
+
+        def get_params(self):
+            return {self.scale.name: self.scale}
+
+        def set_params(self, parameters):
+            self.scale.copy_from(parameters[self.scale.name])
+"""
 
 import math
 from functools import wraps

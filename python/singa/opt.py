@@ -14,8 +14,89 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-'''This module includes a set of optimizers for updating model parameters.
-It replaces the old optimizers from optimizer.py'''
+"""Optimizers and hyperparameter decay schedulers for parameter updates.
+
+This module replaces the legacy ``optimizer.py`` module and provides
+schedulers, single-device optimizers, and a distributed optimizer wrapper.
+
+Core classes:
+
+* Learning-rate and hyperparameter schedulers:
+
+  * ``DecayScheduler``: abstract base class for step-based schedulers.
+  * ``Constant``: returns a constant scalar ``Tensor`` at every step.
+  * ``ExponentialDecay``: applies exponential decay (continuous or staircase)
+    to an initial value.
+
+* Single-device optimizers:
+
+  * ``Optimizer``: base class managing ``lr`` (float/int or
+    ``DecayScheduler``), ``step_counter``, ``lr_value``, device alignment
+    (``device_check()``), state serialization (``get_states()``,
+    ``set_states()``), and the update entry point ``__call__(loss)`` (which
+    backpropagates from ``loss`` via ``autograd.backward()``, calls
+    ``apply()`` for each parameter, and advances ``step()``).
+  * Built-in subclasses: ``SGD`` (with optional momentum, dampening, Nesterov,
+    and weight decay), ``RMSProp``, ``AdaGrad``, and ``Adam``.
+
+* Distributed training:
+
+  * ``DistOpt``: wraps an ``Optimizer`` with a C++ ``singa.Communicator``
+    (NCCL/MPI) to synchronize gradients across processes via all-reduce
+    (``__call__()`` / ``backward_and_update()``), plus experimental FP16,
+    partial-update, and sparse-update methods.
+
+Example usage::
+
+    from singa import opt
+
+    lr = opt.ExponentialDecay(0.1,
+                              decay_steps=100,
+                              decay_rate=0.9,
+                              staircase=True)
+    optimizer = opt.SGD(lr=lr, momentum=0.9, weight_decay=1e-4)
+
+    # Inside a training loop (with autograd.training = True):
+    # optimizer(loss)
+
+How to add a new ``DecayScheduler`` or ``Optimizer`` subclass:
+
+1. Custom ``DecayScheduler``: subclass ``opt.DecayScheduler``, call
+   ``super().__init__(init_value)`` in ``__init__``, and override
+   ``call(self, step)`` to return a 1-element ``Tensor`` on ``step.device``.
+2. Custom ``Optimizer``: subclass ``opt.Optimizer`` and call
+   ``super().__init__(lr, dtype)`` in ``__init__``. Override
+   ``apply(self, param_name, param_value, param_grad)`` to align devices with
+   ``self.device_check(...)`` and update ``param_value`` in-place. When lazily
+   allocating per-parameter state tensors inside ``apply()``, temporarily
+   disable graph buffering via ``param_value.device.EnableGraph(False)``.
+3. If the optimizer adds extra ``DecayScheduler`` hyperparameters or
+   per-parameter state dicts, also override ``step()``, ``get_states()``, and
+   ``set_states()`` (calling ``super()`` in each).
+
+Example custom scheduler and optimizer::
+
+    from singa import opt
+    from singa import singa_wrap as singa
+
+
+    class LinearDecay(opt.DecayScheduler):
+
+        def __init__(self, init_value, decay_rate):
+            super(LinearDecay, self).__init__(init_value)
+            self.decay_rate = decay_rate
+
+        def call(self, step):
+            return self.init_value / (1.0 + self.decay_rate * step)
+
+
+    class SimpleSGD(opt.Optimizer):
+
+        def apply(self, param_name, param_value, param_grad):
+            self.device_check(param_value, self.step_counter, self.lr_value)
+            minus_lr = 0.0 - self.lr_value
+            singa.Axpy(minus_lr.data, param_grad.data, param_value.data)
+"""
 
 from singa import tensor
 from singa.tensor import Tensor
