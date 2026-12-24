@@ -14,6 +14,47 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # =============================================================================
+"""Utility functions for progress display, padding/shape math, and traversal.
+
+Functions in this module:
+
+* ``update_progress(progress, info)``: displays an in-place terminal progress
+  bar for ``progress`` in ``[0, 1]`` (values ``< 0`` show ``Halt.`` and values
+  ``>= 1`` show ``Done.``).
+* ``get_output_shape(auto_pad, input_spatial_shape, kernel_spatial_shape,
+  strides_spatial)``: computes output spatial dimensions for ``'SAME_UPPER'``,
+  ``'SAME_LOWER'``, and ``'VALID'`` padding modes.
+* ``get_padding_shape(pad_mode, input_spatial_shape, kernel_spatial_shape,
+  strides_spatial)``: computes symmetric padding and extra asymmetric (odd)
+  padding sizes for 2D convolution and pooling.
+* ``handle_odd_pad_fwd(x, odd_padding, is_pool=False)`` and
+  ``handle_odd_pad_bwd(dx, odd_padding)``: apply and remove asymmetric spatial
+  padding on 4D C++ ``singa_wrap.Tensor`` instances during forward and backward
+  passes.
+* ``same_pad_shape_check(handle, pad_mode, x)``: verifies that a C++
+  convolution or pooling handle's padding matches ``get_padding_shape()``.
+* ``re_new_handle(handle, x, is_pool=False)``: rebuilds a C++ convolution or
+  pooling handle (CPU or cuDNN) for a new input tensor shape.
+* ``force_unicode(s)``: decodes UTF-8 ``bytes`` to ``str`` and returns ``str``
+  inputs unchanged.
+* ``post_order_recursive(root, root_t)``: traverses a SINGA operator graph in
+  post-order depth-first search and returns ``(nodes, weights, inputs)``
+  ``OrderedDict`` mappings (used by ``singa.sonnx``).
+
+Example usage::
+
+    from singa import utils
+
+    # Compute output shape and padding for SAME_UPPER mode
+    out_shape = utils.get_output_shape('SAME_UPPER', [6, 6], [3, 3], [2, 2])
+    pad, odd_pad = utils.get_padding_shape('SAME_UPPER', [6, 6], [3, 3], [2, 2])
+
+    # Normalize bytes or string values
+    mode = utils.force_unicode(b'SAME_UPPER')
+
+    # Render a terminal progress bar
+    utils.update_progress(0.5, 'epoch 5/10')
+"""
 
 import sys
 import numpy as np

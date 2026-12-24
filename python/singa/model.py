@@ -15,10 +15,93 @@
 # specific language governing permissions and limitations
 # under the License.
 # =============================================================================
-'''
-This script includes Model class for python users
-to use Computational Graph in their model.
-'''
+"""Base ``Model`` class with computational graph execution and checkpointing.
+
+This module defines ``Model`` (a subclass of ``singa.layer.Layer``) and its
+metaclass ``ModelMeta`` for building, compiling, training, evaluating, and
+saving neural network models.
+
+Core classes:
+
+* ``ModelMeta``: subclass of ``singa.layer.LayerMeta`` that wraps
+  ``train_one_batch()`` so that when ``graph_mode`` and ``training`` are
+  enabled, operations from the first batch are buffered into a device
+  computational graph and replayed on subsequent batches.
+* ``Model``: abstract base class for user-defined models. Provides:
+
+  * ``compile(inputs, is_train=True, use_graph=False, sequential=False)``:
+    runs a dry forward pass on input ``Tensor`` / ``PlaceHolder`` objects to
+    lazily initialize all sublayers and configures training and graph modes.
+  * ``forward(*input)`` and ``train_one_batch(*input, **kwargs)``: abstract
+    hooks invoked by ``__call__()`` in evaluation mode and training mode,
+    respectively.
+  * ``train(mode=True)``, ``eval()``, and
+    ``graph(mode=True, sequential=False)``: toggle training/evaluation state
+    (synchronized with ``autograd.training``) and computational graph execution.
+  * ``save_states(fpath, aux_states={})`` and ``load_states(fpath)``: save and
+    restore model state tensors (plus optional ``Tensor`` auxiliary states) in
+    a zip archive.
+  * Inherited ``Layer`` utilities including ``get_params()``, ``set_params()``,
+    ``get_states()``, ``set_states()``, and ``register_layers()``.
+
+How to add a new ``Model`` subclass:
+
+1. Subclass ``model.Model`` and call ``super().__init__()`` in ``__init__`` to
+   initialize model state, then assign ``singa.layer.Layer`` sublayers (and an
+   optimizer, or attach one via a setter method).
+2. Override ``forward(self, *input)`` to define the forward computation.
+3. Override ``train_one_batch(self, *input, **kwargs)`` to run ``forward()``,
+   compute the loss, invoke the optimizer, and return outputs and/or loss.
+4. Call ``compile()`` with placeholder or input tensors before training. When
+   ``use_graph=True``, reuse fixed input ``Tensor`` buffers and populate them
+   with ``copy_from_numpy()`` on each iteration.
+
+Example usage::
+
+    import numpy as np
+    from singa import device
+    from singa import layer
+    from singa import model
+    from singa import opt
+    from singa import tensor
+
+
+    class MLP(model.Model):
+
+        def __init__(self, hidden_size=32, num_classes=2):
+            super(MLP, self).__init__()
+            self.fc1 = layer.Linear(hidden_size)
+            self.relu = layer.ReLU()
+            self.fc2 = layer.Linear(num_classes)
+            self.loss_fn = layer.SoftMaxCrossEntropy()
+            self.optimizer = opt.SGD(lr=0.01)
+
+        def forward(self, x):
+            return self.fc2(self.relu(self.fc1(x)))
+
+        def train_one_batch(self, x, y):
+            out = self.forward(x)
+            loss = self.loss_fn(out, y)
+            self.optimizer(loss)
+            return out, loss
+
+
+    dev = device.get_default_device()
+    tx = tensor.Tensor((4, 8), dev, tensor.float32)
+    ty = tensor.Tensor((4,), dev, tensor.int32)
+
+    m = MLP()
+    m.compile([tx], is_train=True, use_graph=True, sequential=False)
+    m.train()
+
+    tx.copy_from_numpy(np.random.randn(4, 8).astype(np.float32))
+    ty.copy_from_numpy(np.array([0, 1, 0, 1], dtype=np.int32))
+    out, loss = m(tx, ty)
+
+    m.eval()
+    pred = m(tx)
+    m.save_states('mlp_states.zip')
+"""
 
 import os
 import gc

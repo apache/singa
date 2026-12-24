@@ -16,6 +16,102 @@
 # specific language governing permissions and limitations
 # under the License.
 #
+"""ONNX frontend and backend integration for Apache SINGA.
+
+This module provides utilities to export SINGA computational graphs to ONNX
+models and to import, execute, and fine-tune ONNX models in SINGA (targeting
+ONNX opset 11 and IR version 6).
+
+Core classes and functions:
+
+* ``SingaFrontend``: exports a SINGA computational graph to an ONNX
+  ``GraphProto`` (``singa_to_onnx_graph``) or validated ``ModelProto``
+  (``singa_to_onnx_model``).
+* ``SingaBackend``: implements ``onnx.backend.base.Backend`` to translate ONNX
+  nodes and models into SINGA operators via ``run_node()`` and ``prepare()``.
+* ``SingaRep``: intermediate representation (``BackendRep``) returned by
+  ``prepare()``. Executes imported layers in topological order via
+  ``run(x, last_layers=..., aux_output=...)``.
+* ``SONNXModel``: ``singa.model.Model`` subclass wrapping a prepared
+  ``SingaRep`` with ``sg_ir.is_graph = True`` so it accepts and returns SINGA
+  ``Tensor`` objects directly (bypassing NumPy conversion) and pauses graph
+  buffering during initial ``set_states()``; device computational graph
+  execution is still controlled via ``Model.compile(..., use_graph=...)`` or
+  ``Model.graph(...)``.
+* ``OnnxNode`` and ``OnnxAttributes``: Python wrappers around ONNX
+  ``NodeProto`` and attribute dictionaries.
+* ``onnx_type_to_singa_type(onnx_type)``: maps an ONNX tensor data type to the
+  corresponding SINGA-supported NumPy dtype (``float32`` or ``int32``, or
+  ``None`` if unsupported).
+* Module-level aliases: ``to_onnx`` (``SingaFrontend.singa_to_onnx_model``),
+  ``prepare`` (``SingaBackend.prepare``), ``run_node``
+  (``SingaBackend.run_node``), ``get_op``
+  (``SingaBackend._onnx_node_to_singa_op``), ``save`` (``onnx.save``), and
+  ``load`` (``onnx.load``).
+
+Example usage::
+
+    import numpy as np
+    from singa import device
+    from singa import layer
+    from singa import sonnx
+    from singa import tensor
+
+    # Export a SINGA graph to ONNX
+    dev = device.get_default_device()
+    x = tensor.Tensor(shape=(2, 3, 8, 8), device=dev)
+    x.gaussian(0.0, 1.0)
+    y = layer.Conv2d(4, 3, padding=1)(x)
+
+    onnx_model = sonnx.to_onnx([x], [y])
+    sonnx.save(onnx_model, 'conv.onnx')
+
+    # Load and run an ONNX model on NumPy arrays
+    loaded = sonnx.load('conv.onnx')
+    sg_ir = sonnx.prepare(loaded, device='CPU')
+    outputs = sg_ir.run([np.random.randn(2, 3, 8, 8).astype(np.float32)])
+
+How to subclass ``SONNXModel`` for inference or transfer learning:
+
+1. Subclass ``sonnx.SONNXModel`` and call ``super().__init__(onnx_model)`` in
+   ``__init__``, then attach any extra ``singa.layer.Layer`` attributes (for
+   example, a new classification head).
+2. Override ``forward(self, *x)`` to call ``super().forward(*x, ...)`` (which
+   returns a list of output ``Tensor`` instances and accepts optional
+   ``last_layers`` and ``aux_output`` keyword arguments) and pass the result
+   through your added layers.
+3. For fine-tuning, override ``train_one_batch(self, x, y)`` as with any
+   ``singa.model.Model`` subclass, then compile and train the model.
+
+To extend operator coverage in ``SingaFrontend`` or ``SingaBackend``, register
+direct name mappings in ``_rename_operators`` and add custom handler methods
+referenced from ``_special_operators``.
+
+Example ``SONNXModel`` subclass::
+
+    from singa import autograd
+    from singa import layer
+    from singa import opt
+    from singa import sonnx
+
+
+    class TransferModel(sonnx.SONNXModel):
+
+        def __init__(self, onnx_model, num_classes=10):
+            super(TransferModel, self).__init__(onnx_model)
+            self.head = layer.Linear(num_classes)
+            self.optimizer = opt.SGD(lr=0.01)
+
+        def forward(self, *x):
+            y = super(TransferModel, self).forward(*x)[0]
+            return self.head(y)
+
+        def train_one_batch(self, x, y):
+            out = self.forward(x)
+            loss = autograd.softmax_cross_entropy(out, y)
+            self.optimizer(loss)
+            return out, loss
+"""
 
 from __future__ import division
 

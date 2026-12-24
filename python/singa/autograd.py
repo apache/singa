@@ -16,6 +16,114 @@
 # specific language governing permissions and limitations
 # under the License.
 #
+"""Reverse-mode automatic differentiation for Apache SINGA.
+
+This module defines the ``Operator`` base class, built-in differentiable
+operators with functional wrappers, and backward-pass execution functions over
+``singa.tensor.Tensor`` instances.
+
+Core components:
+
+* ``training``: module-level boolean flag controlling whether operators cache
+  intermediate tensors during ``forward()`` for gradient computation. Set
+  ``autograd.training = True`` during training (managed automatically by
+  ``singa.model.Model.train()`` and ``eval()``).
+* ``Operator`` (aliased as ``Operation``): base class for differentiable
+  operations. Calling an ``Operator`` on Python ``Tensor`` inputs executes
+  ``forward()`` on underlying C++ ``CTensor`` (``singa_wrap.Tensor``) objects
+  and records graph dependencies for backpropagation.
+* ``Dummy``: placeholder ``Operator`` representing leaf tensors (inputs and
+  parameters) in the autograd graph.
+* ``backward(y, dy=None)``: runs reverse-mode differentiation from scalar
+  output ``y`` and yields ``(param, grad)`` pairs for tensors with
+  ``stores_grad=True``.
+* ``gradients(y, dy=None)``: convenience wrapper around ``backward()`` that
+  returns a ``{id(param): grad}`` dictionary.
+* ``infer_dependency(op)``: counts operator and tensor fan-out dependencies
+  reachable from ``op``.
+* ``axis_helper`` and ``back_broadcast``: helpers for reducing broadcasted
+  gradients back to the original input shape.
+
+Built-in ``Operator`` subclasses and functional APIs cover:
+
+* Arithmetic, math, and comparison ops: ``add``, ``sub``, ``mul``, ``div``,
+  ``matmul``, ``gemm``, ``add_bias``, ``abs``, ``exp``, ``log``, ``pow``,
+  ``sqrt``, ``sin``, ``cos``, ``tan``, ``erf``, ``negative``, ``reciprocal``,
+  ``clip``, ``equal``, ``less``, ``greater``, etc.
+* Activations and neural network ops: ``relu``, ``leakyrelu``, ``prelu``,
+  ``elu``, ``selu``, ``sigmoid``, ``hardsigmoid``, ``tanh``, ``softmax``,
+  ``softplus``, ``softsign``, ``dropout``, ``conv2d``, ``batchnorm_2d``,
+  ``pooling_2d``, ``globalaveragepool``, ``embedding``.
+* Shape and reduction ops: ``reshape``, ``flatten``, ``transpose``,
+  ``squeeze``, ``unsqueeze``, ``cat``, ``split``, ``slice``, ``gather``,
+  ``tile``, ``expand``, ``pad``, ``reduce_sum``, ``reduce_mean``, ``mean``,
+  ``sum``, ``min``, ``max``, ``where``.
+* Losses: ``softmax_cross_entropy``, ``cross_entropy``,
+  ``binary_cross_entropy``, ``mse_loss``, ``ranking_loss``.
+
+For backward compatibility, common layer classes are also re-exported at the
+bottom of this module; new code should import layers from ``singa.layer``.
+
+Example usage::
+
+    import numpy as np
+    from singa import autograd
+    from singa import device
+    from singa import tensor
+
+    autograd.training = True
+    dev = device.get_default_device()
+
+    x = tensor.from_numpy(np.random.randn(4, 3).astype(np.float32), dev)
+    t = tensor.from_numpy(np.array([0, 1, 0, 1], dtype=np.int32), dev)
+
+    w = tensor.Tensor((3, 2), dev, requires_grad=True, stores_grad=True)
+    w.gaussian(0.0, 0.1)
+    b = tensor.Tensor((2,), dev, requires_grad=True, stores_grad=True)
+    b.set_value(0.0)
+
+    y = autograd.add_bias(autograd.matmul(x, w), b)
+    loss = autograd.softmax_cross_entropy(y, t)
+
+    for param, grad in autograd.backward(loss):
+        param -= grad * 0.01
+
+How to add a new ``Operator`` subclass:
+
+1. Subclass ``autograd.Operator``. If your operator takes hyperparameters in
+   ``__init__``, call ``super().__init__()`` so ``self.name`` is initialized.
+2. Override ``forward(self, *xs)``, where each argument in ``xs`` is a C++
+   ``CTensor`` (``singa_wrap.Tensor``). Return one ``CTensor`` or a tuple of
+   ``CTensor`` instances. When ``autograd.training`` is ``True``, store any
+   intermediate values needed for gradient computation on ``self``.
+3. Override ``backward(self, *dys)``, where each argument in ``dys`` is an
+   upstream gradient ``CTensor``. Return gradient ``CTensor`` instance(s)
+   matching the count and order of ``forward()`` inputs.
+4. Optionally define a functional helper that instantiates and calls the
+   operator and unwraps the output tuple (for single-output operators,
+   ``MyOp()(*xs)[0]``).
+
+Example custom ``Operator``::
+
+    from singa import autograd
+    from singa import singa_wrap as singa
+
+
+    class Square(autograd.Operator):
+
+        def forward(self, x):
+            if autograd.training:
+                self.input = x
+            return singa.Square(x)
+
+        def backward(self, dy):
+            dx = singa.MultFloat(self.input, 2.0)
+            return singa.__mul__(dx, dy)
+
+
+    def square(x):
+        return Square()(x)[0]
+"""
 
 from __future__ import division
 
